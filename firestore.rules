@@ -1,0 +1,46 @@
+rules_version = '2';
+// Dán toàn bộ file này vào Firebase Console > Firestore Database > Rules > Publish.
+// Đổi "nhat@vocabpro.app" nếu tên đăng nhập admin khác (phải khớp FIREBASE_ADMINS trong firebase-config.js).
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAdmin() { return signedIn() && request.auth.token.email == "nhat@vocabpro.app"; }
+    function myDoc() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    // Thành viên = admin đã tạo hồ sơ và chưa bị tạm khóa
+    function isMember() { return signedIn() && myDoc().get("active", true) == true; }
+
+    // Điểm tuần/tháng: cùng kỳ thì tăng tối đa 3000 mỗi lần ghi, sang kỳ mới thì bắt đầu lại từ 0..3000
+    function periodOk(oldKey, newKey, oldVal, newVal) {
+      return newVal is int && newVal >= 0 && newKey is string && newKey.size() <= 10
+        && newVal <= (oldKey == newKey ? oldVal + 3000 : 3000);
+    }
+    function petOk(p) {
+      return p is map && p.keys().hasOnly(["k", "n", "f", "s", "fed"])
+        && p.k in ["tree", "mochi", "hippo", "hippa", "lulu", "lumei"]
+        && p.n is string && p.n.size() <= 20 && p.f is int && p.s is int && p.fed is string;
+    }
+    function selfUpdateOk(o, n) {
+      return n.diff(o).affectedKeys().hasOnly(["name", "avatar", "xp", "wk", "week", "mo", "month",
+             "streak", "words", "lessons", "lastActive", "updatedAt", "pet"])   // không đổi được role, username, active
+        && n.xp is int && n.xp >= o.get("xp", 0) && n.xp <= o.get("xp", 0) + 3000
+        && periodOk(o.get("wk", ""), n.wk, o.get("week", 0), n.week) && n.week <= n.xp
+        && periodOk(o.get("mo", ""), n.mo, o.get("month", 0), n.month) && n.month <= n.xp
+        && n.name is string && n.name.size() >= 1 && n.name.size() <= 30
+        && n.avatar is int && n.streak is int && n.words is int && n.lessons is int
+        && n.get("lastActive", "") is string && n.get("lastActive", "").size() <= 10
+        && (!("pet" in n) || petOk(n.pet));
+    }
+
+    match /users/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;   // luôn xem được hồ sơ của chính mình (để biết đang bị khóa)
+      allow read: if isAdmin() || isMember();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        || (signedIn() && request.auth.uid == uid && resource.data.get("active", true) == true
+            && selfUpdateOk(resource.data, request.resource.data));
+    }
+    match /progress/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid && isMember();
+    }
+  }
+}
